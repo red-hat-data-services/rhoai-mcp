@@ -19,6 +19,10 @@ KUBECONFIG ?= $(HOME)/.kube/config
 LOG_LEVEL ?= INFO
 MLFLOW_DB ?= .mlflow/mlflow.db
 MLFLOW_PORT ?= 5000
+SKILL ?= navigator
+SKILL_TEST_navigator := evals/skills/test_navigator.py
+SKILL_TEST_navigator-deploy := evals/skills/test_navigator_deploy.py
+SELECTED_SKILL = $(if $(SKILL_TEST_$(SKILL)),$(SKILL),$(error Unsupported SKILL '$(SKILL)'. Use navigator or navigator-deploy))
 
 # Disable DeepEval telemetry for all Makefile recipes unless explicitly overridden.
 export DEEPEVAL_TELEMETRY_OPT_OUT ?= YES
@@ -53,7 +57,7 @@ else
 endif
 
 .PHONY: help build build-no-cache run run-http run-stdio run-dev run-token stop logs shell clean info
-.PHONY: dev install sync test test-evals lint format check typecheck eval eval-live eval-scenario eval-report eval-compare eval-trend eval-up eval-down
+.PHONY: dev install sync test test-evals lint format check typecheck eval eval-live eval-scenario eval-preflight eval-report eval-compare eval-trend eval-up eval-down
 .PHONY: evals-clean eval-skills eval-skills-judge eval-rescore eval-mlflow
 .PHONY: generate-requirements-cpu
 
@@ -72,7 +76,7 @@ help: ## Show this help message
 	@grep -E '^(dev|install|sync|test|test-evals|lint|format|check|typecheck):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 	@echo ""
 	@echo "Evaluation:"
-	@grep -E '^(eval|eval-live|eval-scenario|eval-report|eval-compare|eval-trend|eval-skills|eval-skills-judge|eval-rescore|eval-mlflow|evals-clean):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^(eval|eval-live|eval-scenario|eval-preflight|eval-report|eval-compare|eval-trend|eval-skills|eval-skills-judge|eval-rescore|eval-mlflow|evals-clean):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 	@echo ""
 	@echo "Container:"
 	@grep -E '^(build|run|stop|logs|shell|clean|info|test-):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -184,11 +188,14 @@ ifndef SCENARIO
 endif
 	uv run --group eval pytest evals/scenarios/test_$(SCENARIO).py -v --tb=short
 
+eval-preflight: ## Run harness-stack pre-flight for all models or a subset (MODELS=id1,id2)
+	uv run --group skill-eval python -m evals.agent.preflight $(if $(MODELS),--models "$(MODELS)",)
+
 eval-report: ## Show latest eval run summary
 	uv run --group eval python -m evals.reporting.cli summary
 
-eval-compare: ## Compare eval scores across providers/models
-	uv run --group eval python -m evals.reporting.cli compare $(ARGS)
+eval-compare: ## Compare eval scores across providers/models (SKILL=navigator or navigator-deploy)
+	uv run --group eval python -m evals.reporting.cli compare --skill "$(SELECTED_SKILL)" $(ARGS)
 
 eval-trend: ## Show eval score trends over time
 	uv run --group eval python -m evals.reporting.cli trend
@@ -202,11 +209,11 @@ eval-mlflow: ## Start local MLflow with a persistent SQLite database
 	uvx --from 'mlflow==3.17.*' mlflow server --host 127.0.0.1 --port $(MLFLOW_PORT) \
 		--backend-store-uri "sqlite:///$(MLFLOW_DB)" --artifacts-destination "$(CURDIR)/.mlflow/artifacts"
 
-eval-skills: ## Run both skill suites with deterministic checks
-	uv run --group skill-eval pytest evals/skills -v -s --reruns 0
+eval-skills: ## Run skill evaluations with deterministic checks (SKILL=navigator or navigator-deploy)
+	RHOAI_EVAL_SKILL_JUDGE=0 uv run --group skill-eval pytest $(SKILL_TEST_$(SELECTED_SKILL)) -v -s --reruns 0
 
-eval-skills-judge: ## Run both skill suites with the judge
-	RHOAI_EVAL_SKILL_JUDGE=1 uv run --group skill-eval pytest evals/skills -v -s --reruns 0
+eval-skills-judge: ## Run skill evaluations with the judge (SKILL=navigator or navigator-deploy)
+	RHOAI_EVAL_SKILL_JUDGE=1 uv run --group skill-eval pytest $(SKILL_TEST_$(SELECTED_SKILL)) -v -s --reruns 0
 
 eval-rescore: ## Re-evaluate a saved attempt (ARGS="--attempt <id> [--judge]")
 	uv run --group skill-eval python -m evals.skills.rescore $(ARGS)

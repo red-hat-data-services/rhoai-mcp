@@ -185,6 +185,59 @@ def test_complete_workflow_agrees_after_artifact_roundtrip(deploy: bool, tmp_pat
     assert all(c.status == "pass" for c in report.results if "agrees_with" in c.name)
 
 
+@pytest.mark.parametrize("handoff_qps", ["0.13", "0.067"])
+def test_early_recommendation_fails_ordering_but_still_supplies_capacity(
+    handoff_qps: str,
+) -> None:
+    messages = workflow()
+    confirmation = next(
+        message
+        for message in messages
+        if any(getattr(part, "content", None) == CONFIRM_REPLY for part in message.parts)
+    )
+    messages.remove(confirmation)
+    messages.insert(-2, confirmation)
+    messages[-1] = assistant(
+        TextPart(content=HANDOFF.replace("expected_qps: 0.13", f"expected_qps: {handoff_qps}"))
+    )
+
+    report = grade(messages)
+    checks = {check.name: check for check in report.results}
+    assert checks["navigator_recommend_after_confirmation"].status == "fail"
+    assert checks["navigator_handoff_agrees_with_selection"].status == "pass"
+    workload = checks["navigator_handoff_agrees_with_workload"]
+    if handoff_qps == "0.13":
+        assert workload.status == "pass"
+    else:
+        assert workload.status == "fail"
+        assert "expected_qps: expected 0.13, got '0.067'" in workload.detail
+
+
+@pytest.mark.parametrize("model_id", [MODEL_ID, "example/wrong-model"])
+@pytest.mark.parametrize("initial_replicas", [1, 2])
+def test_deployment_review_accepts_customer_facing_labels(
+    model_id: str, initial_replicas: int
+) -> None:
+    messages = workflow(deploy=True)
+    review = messages[-4].parts[0]
+    review.content = (
+        review.content.replace(
+            f"| Model | Llama 3.1 8B (`{MODEL_ID}`) |",
+            f"| Model | Llama 3.1 8B |\n| Model ID | `{model_id}` |",
+        )
+        .replace("| GPUs | 1 × A100-80 |", "| GPU per replica | 1× NVIDIA A100 80GB |")
+        .replace(
+            "| Replicas | 1 |",
+            f"| Initial replicas | {initial_replicas} |\n| Maximum replicas | 2 |",
+        )
+    )
+    report = grade(messages, deploy=True)
+    expected = set()
+    if model_id != MODEL_ID or initial_replicas != 1:
+        expected.add("deploy_execution_agrees_with_reviewed_plan")
+    assert failures(report) == expected
+
+
 @pytest.mark.parametrize("marker", ["**", "__"])
 @pytest.mark.parametrize("mutation", ["none", "qps", "model", "gpu"])
 def test_bold_rows_preserve_selection_and_workload_checks(marker: str, mutation: str) -> None:
